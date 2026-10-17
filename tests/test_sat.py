@@ -39,3 +39,31 @@ def test_api(client):
     resp = client.post("/sat-quantum", json={"boolexpr": LONG_EXPR})
     assert resp.status_code == 200
     assert resp.json["answer"] not in INVALID
+
+
+@pytest.mark.parametrize(
+    "expr, bits",
+    [
+        ("(x0 & !x1)", "10"),
+        ("(!x0 & x1)", "01"),
+        ("(x0 & x1)", "11"),
+        ("(!x0 & !x1)", "00"),
+    ],
+)
+def test_one_solution_of_four_is_exact(expr, bits):
+    """One marked item out of 4: one Grover round finds it every time (#23).
+
+    The answer bit string is in the sorted variable order (x0 first)."""
+    for _ in range(5):
+        result = sat_quantum.solve({"boolexpr": expr})
+        assert result["answer_bitstring"] == bits
+    assert result["qasm"].count("gate_Phase_Oracle q[0],q[1];") == 1
+
+
+def test_api_one_solution_of_four(client):
+    """POST to /sat-quantum: (x0 & !x1) is always x0 = 1, x1 = 0 (#23)."""
+    for _ in range(3):
+        resp = client.post("/sat-quantum", json={"boolexpr": "(x0 & !x1)"})
+        assert resp.status_code == 200
+        assert resp.json["answer_bitstring"] == "10"
+        assert resp.json["answer"] == "(x0:True,x1:False)"

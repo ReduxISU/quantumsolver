@@ -36,8 +36,10 @@ def solve(data):
     oracle_circuit.append(oracle, range(n_qubits))
     grover_op = grover_operator(oracle_circuit)
 
-    # Optimal iterations for ~1 solution: floor(pi/4 * sqrt(N))
-    iterations = max(1, round(math.pi / 4 * math.sqrt(2**n_qubits)))
+    # Optimal iterations for ~1 solution: floor(pi/4 * sqrt(N)). Rounding up
+    # overshoots: on 2 qubits it gives 2 rounds, which spins one marked item
+    # out of 4 back to a 25% chance, so every answer is equally likely (#23).
+    iterations = max(1, math.floor(math.pi / 4 * math.sqrt(2**n_qubits)))
 
     circuit = QuantumCircuit(n_qubits, n_qubits)
     circuit.h(range(n_qubits))
