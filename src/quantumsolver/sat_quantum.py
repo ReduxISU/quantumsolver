@@ -6,6 +6,7 @@ produces a true result of the expression using Grover's algorithm.
 """
 
 import argparse
+import itertools
 import math
 import re
 
@@ -14,6 +15,29 @@ from qiskit import QuantumCircuit, qasm2
 from qiskit.circuit.library import grover_operator
 from qiskit.circuit.library.phase_oracle import PhaseOracleGate
 from qiskit.primitives import StatevectorSampler
+
+
+def grover_rounds(items, marked):
+    """The number of Grover rounds for `marked` solutions of `items`.
+
+    floor(pi/4 * sqrt(N/M)), at least 1. Rounding up overshoots: on 2 qubits
+    with one solution it gives 2 rounds, which spins it back to a 25% chance
+    (#23). Ignoring M overshoots too: 2 of 8 marked need 1 round, not 2 (#24).
+    With nothing marked or everything marked no round helps, so none is run.
+    Redux's QuantumCircuits.GroverRounds uses the same rule.
+    """
+    if marked == 0 or marked == items:
+        return 0
+    return max(1, math.floor(math.pi / 4 * math.sqrt(items / marked)))
+
+
+def count_solutions(expression):
+    """The number of assignments that satisfy a qiskit BooleanExpression."""
+    return sum(
+        1
+        for assignment in itertools.product((False, True), repeat=expression.num_bits)
+        if expression.simulate(assignment)
+    )
 
 
 def solve(data):
@@ -36,10 +60,10 @@ def solve(data):
     oracle_circuit.append(oracle, range(n_qubits))
     grover_op = grover_operator(oracle_circuit)
 
-    # Optimal iterations for ~1 solution: floor(pi/4 * sqrt(N)). Rounding up
-    # overshoots: on 2 qubits it gives 2 rounds, which spins one marked item
-    # out of 4 back to a 25% chance, so every answer is equally likely (#23).
-    iterations = max(1, math.floor(math.pi / 4 * math.sqrt(2**n_qubits)))
+    # How many of the N assignments satisfy the expression, counted classically
+    # from its truth table (the oracle's synthesis walks the same table).
+    marked = count_solutions(oracle.boolean_expression)
+    iterations = grover_rounds(2**n_qubits, marked)
 
     circuit = QuantumCircuit(n_qubits, n_qubits)
     circuit.h(range(n_qubits))

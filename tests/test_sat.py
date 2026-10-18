@@ -1,6 +1,9 @@
 """Tests for the SAT quantum solver."""
 
+import re
+
 import pytest
+from qiskit.circuit.library.phase_oracle import PhaseOracleGate
 
 from quantumsolver import sat_quantum
 from quantumsolver.app import app as flask_app
@@ -67,3 +70,73 @@ def test_api_one_solution_of_four(client):
         assert resp.status_code == 200
         assert resp.json["answer_bitstring"] == "10"
         assert resp.json["answer"] == "(x0:True,x1:False)"
+
+
+@pytest.mark.parametrize(
+    "items, marked, rounds",
+    [
+        (4, 1, 1),
+        (8, 1, 2),
+        (16, 1, 3),
+        (8, 2, 1),
+        (4, 2, 1),
+        (4, 3, 1),
+        (64, 4, 3),
+        (4, 0, 0),
+        (4, 4, 0),
+        (2, 2, 0),
+    ],
+)
+def test_grover_rounds_use_the_number_marked(items, marked, rounds):
+    """floor(pi/4 * sqrt(N/M)), at least 1, none when M is 0 or N (#24).
+
+    The same rule as Redux's QuantumCircuits.GroverRounds."""
+    assert sat_quantum.grover_rounds(items, marked) == rounds
+
+
+def oracle_calls(qasm):
+    """How many times the circuit calls the oracle (one per Grover round)."""
+    return sum(
+        1 for line in qasm.splitlines() if line.startswith("gate_Phase_Oracle q[")
+    )
+
+
+def test_two_marked_of_eight_takes_one_round():
+    """Unstructured Search (0,1,0,0,0,0,1,0): items 1 and 6 of 8 are marked.
+
+    One round takes them to 100%; two rounds (the old count) mostly miss (#24).
+    Each term names x0 first, so item 1 is 100 and item 6 is 011."""
+    expr = "(x0 & !x1 & !x2) | (!x0 & x1 & x2)"
+    for _ in range(5):
+        result = sat_quantum.solve({"boolexpr": expr})
+        assert result["answer_bitstring"] in {"100", "011"}
+        assert oracle_calls(result["qasm"]) == 1
+
+
+def test_two_marked_of_four_takes_one_round():
+    """Unstructured Search (0,1,1,0): 2 of 4 marked, 1 round, about 50% (#24)."""
+    result = sat_quantum.solve({"boolexpr": "(x0 & !x1) | (!x0 & x1)"})
+    assert oracle_calls(result["qasm"]) == 1
+
+
+def test_count_solutions():
+    """M is counted from the expression's truth table (#24)."""
+    for expr, count in [
+        ("(x0 & ~x1)", 1),
+        ("(x0 & ~x1) | (~x0 & x1)", 2),
+        ("(x0 | x1)", 3),
+        ("(x0 | ~x0)", 2),
+        ("(x0 & ~x0)", 0),
+        (LONG_EXPR.replace("!", "~"), 5),
+    ]:
+        names = sorted(set(re.findall(r"[A-Za-z0-9_]+", expr)))
+        oracle = PhaseOracleGate(expr, var_order=names)
+        assert sat_quantum.count_solutions(oracle.boolean_expression) == count
+
+
+@pytest.mark.parametrize("expr", ["(x0 | !x0)", "(x0 & !x0)"])
+def test_everything_or_nothing_marked_runs_no_round(expr):
+    """No round helps when every assignment or none satisfies: just measure (#24)."""
+    result = sat_quantum.solve({"boolexpr": expr})
+    assert oracle_calls(result["qasm"]) == 0
+    assert result["answer_bitstring"] in {"0", "1"}
