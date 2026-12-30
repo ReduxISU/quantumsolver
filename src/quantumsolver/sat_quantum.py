@@ -23,10 +23,11 @@ def grover_rounds(items, marked):
     floor(pi/4 * sqrt(N/M)), at least 1. Rounding up overshoots: on 2 qubits
     with one solution it gives 2 rounds, which spins it back to a 25% chance
     (#23). Ignoring M overshoots too: 2 of 8 marked need 1 round, not 2 (#24).
-    With nothing marked or everything marked no round helps, so none is run.
-    Redux's QuantumCircuits.GroverRounds uses the same rule.
+    With nothing marked no round helps, so none is run. With more than half
+    marked a round makes a hit less likely (3 of 4 marked: from 75% to 0%), so
+    none is run either.
     """
-    if marked == 0 or marked == items:
+    if marked == 0 or 2 * marked > items:
         return 0
     return max(1, math.floor(math.pi / 4 * math.sqrt(items / marked)))
 
@@ -38,6 +39,20 @@ def count_solutions(expression):
         for assignment in itertools.product((False, True), repeat=expression.num_bits)
         if expression.simulate(assignment)
     )
+
+
+def pick_answer(counts, expression):
+    """The answer to give for the measured `counts` (qiskit bit string -> shots).
+
+    The outcome measured most often that satisfies `expression`, or simply the
+    one measured most often when none does. Grover's algorithm only makes a
+    solution likely, so its answer is checked before it is trusted.
+
+    Qiskit bit strings are big-endian (qubit n-1 leftmost). The answer is
+    reversed, so index 0 is qubit 0, the first variable.
+    """
+    outcomes = [bits[::-1] for bits in sorted(counts, key=counts.get, reverse=True)]
+    return next((bits for bits in outcomes if expression.simulate(bits)), outcomes[0])
 
 
 def solve(data):
@@ -73,9 +88,7 @@ def solve(data):
 
     counts = StatevectorSampler().run([circuit]).result()[0].data.c.get_counts()
 
-    # Qiskit bitstrings are big-endian (qubit n-1 leftmost); reverse so
-    # index 0 maps to qubit 0 / expr_vars[0].
-    best_guess = max(counts, key=counts.get)[::-1]
+    best_guess = pick_answer(counts, oracle.boolean_expression)
     r = [f"{expr_vars[i]}:{best_guess[i] == '1'}" for i in range(len(expr_vars))]
     r = f"({','.join(r)})"
     return {
@@ -95,9 +108,9 @@ def tryit(url, expr, expected_set, show_circuits=False):
         req = requests.post(url, json=data, timeout=5)
         solution = req.json()
 
-    answer = solution["answer"]
+    answer = solution["answer_bitstring"]
     assert (
-        answer not in expected_set
+        answer in expected_set
     ), f"Failed for data={data}, {answer} not in {expected_set}"
 
     if show_circuits and "qasm" in solution:
@@ -142,7 +155,7 @@ def main():
     tryit(
         url,
         " & ".join(longexpr),
-        set(("0000", "0101", "0111", "1000", "1110")),
+        {"0000", "0001", "0111", "1010", "1110"},
         args.show_circuits,
     )
 

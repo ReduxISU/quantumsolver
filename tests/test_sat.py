@@ -1,5 +1,7 @@
 """Tests for the SAT quantum solver."""
 
+import itertools
+import math
 import re
 
 import pytest
@@ -19,8 +21,8 @@ LONG_EXPR = " & ".join(
     ]
 )
 
-# Bit strings that are NOT valid solutions to LONG_EXPR.
-INVALID = {"0000", "0101", "0111", "1000", "1110"}
+# The five solutions of LONG_EXPR, x1 first.
+SOLUTIONS = {"0000", "0001", "0111", "1010", "1110"}
 
 
 @pytest.fixture
@@ -34,14 +36,14 @@ def client():
 def test_direct():
     """Solve directly and check that the answer is a valid satisfying assignment."""
     result = sat_quantum.solve({"boolexpr": LONG_EXPR})
-    assert result["answer"] not in INVALID
+    assert result["answer_bitstring"] in SOLUTIONS
 
 
 def test_api(client):
     """POST to /sat-quantum and check that the answer is a valid satisfying assignment."""
     resp = client.post("/sat-quantum", json={"boolexpr": LONG_EXPR})
     assert resp.status_code == 200
-    assert resp.json["answer"] not in INVALID
+    assert resp.json["answer_bitstring"] in SOLUTIONS
 
 
 @pytest.mark.parametrize(
@@ -80,7 +82,9 @@ def test_api_one_solution_of_four(client):
         (16, 1, 3),
         (8, 2, 1),
         (4, 2, 1),
-        (4, 3, 1),
+        (4, 3, 0),
+        (8, 4, 1),
+        (8, 5, 0),
         (64, 4, 3),
         (4, 0, 0),
         (4, 4, 0),
@@ -88,9 +92,7 @@ def test_api_one_solution_of_four(client):
     ],
 )
 def test_grover_rounds_use_the_number_marked(items, marked, rounds):
-    """floor(pi/4 * sqrt(N/M)), at least 1, none when M is 0 or N (#24).
-
-    The same rule as Redux's QuantumCircuits.GroverRounds."""
+    """floor(pi/4 * sqrt(N/M)), at least 1; none when M is 0 or over N/2 (#24)."""
     assert sat_quantum.grover_rounds(items, marked) == rounds
 
 
@@ -140,3 +142,37 @@ def test_everything_or_nothing_marked_runs_no_round(expr):
     result = sat_quantum.solve({"boolexpr": expr})
     assert oracle_calls(result["qasm"]) == 0
     assert result["answer_bitstring"] in {"0", "1"}
+
+
+def test_rounds_never_make_a_hit_less_likely():
+    """For every M of N, the rounds chosen do at least as well as guessing."""
+    for n in range(1, 9):
+        items = 2**n
+        for marked in range(1, items + 1):
+            angle = math.asin(math.sqrt(marked / items))
+            rounds = sat_quantum.grover_rounds(items, marked)
+            hit = math.sin((2 * rounds + 1) * angle) ** 2
+            assert hit >= marked / items - 1e-9, (items, marked, rounds)
+
+
+def test_every_formula_on_three_variables_gets_a_solution():
+    """All 255 satisfiable truth tables on 3 variables, 1 to 8 solutions."""
+    rows = ["".join(bits) for bits in itertools.product("01", repeat=3)]
+    for table in range(1, 256):
+        marked = {row for i, row in enumerate(rows) if table >> i & 1}
+        terms = [
+            "("
+            + " & ".join(f"x{v}" if b == "1" else f"!x{v}" for v, b in enumerate(row))
+            + ")"
+            for row in sorted(marked)
+        ]
+        result = sat_quantum.solve({"boolexpr": " | ".join(terms)})
+        assert result["answer_bitstring"] in marked, terms
+
+
+def test_pick_answer_prefers_a_solution_over_a_more_frequent_miss():
+    """The most frequent outcome that satisfies wins; with none, the most frequent."""
+    expr = PhaseOracleGate("x0 & ~x1", var_order=["x0", "x1"]).boolean_expression
+    # Qiskit writes x1 first, so "01" is x0 = 1, x1 = 0.
+    assert sat_quantum.pick_answer({"11": 600, "01": 424}, expr) == "10"
+    assert sat_quantum.pick_answer({"10": 600, "11": 424}, expr) == "01"
